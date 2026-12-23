@@ -1,0 +1,8 @@
+/// `tower`: a radar of everything on this computer with a port open, in a sky that shows its load.
+Package {
+    name: "tower"
+    version: "0.1.0"
+    entry: "tower.main"
+    caps: [.Fs, .Process, .Env, .Stdio, .Clock, .Net, .Random]
+    test_caps: [.Fs, .Process, .Env, .Stdio, .Clock]
+}

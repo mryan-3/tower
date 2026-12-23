@@ -1,0 +1,272 @@
+/// The page: a radar and a rack of flight strips, under a sky that shows the computer's load.
+namespace tower
+
+const STYLE: str = r##"
+:root{color-scheme:dark;--ink:#f2f6fa;--scope:#0b1d2b;--line:#2c5468;--glow:#9fe8ff;--paper:#f4efe2;--print:#1d2226;--fade:#5a6066;--rule:#cfc6b0;
+--project:#ffb224;--container:#2fc6b0;--app:#5b9dff;--system:#8d99a3;--bad:#c22f2f}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;color:var(--ink);background:#173048;font:15px/1.5 B612,Ubuntu,system-ui,sans-serif}
+#sky{position:fixed;inset:0;width:100%;height:100%;z-index:-1}
+main{overflow-x:clip;min-height:100%;max-width:1560px;margin:0 auto;padding:28px 28px 40px;display:grid;grid-template-columns:minmax(0,1fr) minmax(400px,500px);gap:8px 36px;align-content:start}
+header{grid-column:1/-1;text-shadow:0 1px 10px #0b1d2b99}
+h1{font-size:clamp(28px,3.6vw,46px);line-height:1.1;margin:0;font-weight:700;text-wrap:balance}
+header p{margin:8px 0 0}
+#scope{position:relative;aspect-ratio:1;width:min(100%,calc(100vh - 170px));min-width:300px;margin:12px auto 0;border-radius:50%;background:radial-gradient(circle,#12324699 0,transparent 70%),#0b1d2be6;box-shadow:0 0 0 10px #0b1d2b66,0 20px 60px #0007}
+#scope svg{position:absolute;inset:0;width:100%;height:100%}
+#sweep{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,transparent 280deg,#9fe8ff33 360deg);animation:turn 8s linear infinite}
+@keyframes turn{to{transform:rotate(1turn)}}
+.blip{position:absolute;width:0;height:0;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer;transition:left 1.2s,top 1.2s,opacity 1.2s;z-index:1}
+.blip i{position:absolute;left:0;top:0;width:var(--d);height:var(--d);margin:calc(var(--d)/-2);border-radius:50%;background:var(--c);box-shadow:0 0 0 3px #0b1d2b,0 0 14px var(--c);animation:seen 8s linear infinite;animation-delay:var(--at)}
+@keyframes seen{0%{filter:brightness(1.15)}35%,100%{filter:brightness(.82)}}
+.blip::before{content:"";position:absolute;left:-17px;top:-17px;width:34px;height:34px}
+.blip b{position:absolute;top:calc(var(--ty,0px) - 19px);left:calc(var(--d)/2 + 11px);white-space:nowrap;text-align:left;font-size:13px;line-height:1.3;font-weight:400;padding:2px 7px;border-radius:4px;background:#0b1d2bd9}
+.blip.west b{left:auto;right:calc(var(--d)/2 + 11px);text-align:right}
+.blip u{position:absolute;left:0;top:0;height:1px;width:var(--reach,0);background:#9fc3d4;transform-origin:0 50%;transform:rotate(var(--lean,0rad))}.blip.system u{display:none}
+.blip b strong{display:block;font-size:14px}
+.blip.system b{display:none}.blip.system:hover b,.blip.system:focus-visible b,.blip.system.on b{display:block}
+.blip.on{z-index:3}.blip.on i{outline:2px solid #fff;outline-offset:5px;animation:none;filter:none}.blip.on b,.blip:hover b{background:#fff;color:#0b1d2b}.blip:hover{z-index:4}
+.blip.hot i{background:#ff5a4d;box-shadow:0 0 0 3px #0b1d2b,0 0 18px #ff5a4d}
+.blip.gone{left:50%!important;top:50%!important;opacity:0;pointer-events:none}
+:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.blip:focus-visible{outline:0}.blip:focus-visible i{outline:3px solid #fff;outline-offset:4px}
+aside{min-width:0;margin-top:12px}
+#find{width:100%;font:inherit;font-size:16px;padding:11px 14px;border:0;border-radius:6px;background:#0b1d2be6;color:var(--ink)}
+#find::placeholder{color:#b4c4d0}
+.note{margin:10px 0 0;padding:10px 14px;border-radius:6px;background:#ffd23f;color:#251d00}
+.note button{font:inherit;font-weight:700;background:none;border:0;padding:0;color:inherit;text-decoration:underline;cursor:pointer}
+h2{font-size:15px;margin:20px 0 8px;text-shadow:0 1px 8px #0b1d2b}
+.strip{background:var(--paper);color:var(--print);border-left:12px solid var(--c);border-radius:3px;margin-bottom:5px;box-shadow:0 2px 5px #0004;overflow:hidden}
+.face{display:grid;grid-template-columns:88px minmax(0,1fr) 104px;width:100%;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.face:hover{background:#fff8}
+.face:focus-visible{outline-color:#14507c;outline-offset:-3px}
+.face>span{padding:8px 11px;border-right:1px solid var(--rule);min-width:0}.face>span:last-child{border:0;text-align:right;font-size:13px}
+.port{font-weight:700;font-size:18px;line-height:1.3;align-self:center}
+.port small{display:block;font-weight:400;font-size:12px;color:var(--fade)}
+.name{display:block;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.what{display:block;font-size:13px;color:var(--fade);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hot .cpu{color:var(--bad);font-weight:700}
+.strip.on{box-shadow:0 0 0 3px #fff,0 6px 18px #0006}
+.back{border-top:1px solid var(--rule);padding:12px 14px 14px;font-size:14px}
+.back dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:3px 14px;margin:0 0 12px}
+.back dt{color:var(--fade)}.back dd{margin:0;overflow-wrap:anywhere;max-height:6.2em;overflow:auto}
+.acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.acts p{margin:0;flex:1 1 100%}
+.acts button,.acts a{font:inherit;font-weight:700;padding:8px 14px;border-radius:5px;border:2px solid var(--print);background:none;color:var(--print);text-decoration:none;cursor:pointer}
+.acts .main{background:var(--print);color:var(--paper)}.acts .stop{border-color:var(--bad);color:var(--bad)}.acts .stop.sure{background:var(--bad);color:#fff}
+.acts :focus-visible{outline-color:#14507c}
+.empty{background:#0b1d2be6;border-radius:6px;padding:16px}
+#shut{position:fixed;inset:0;display:grid;place-items:center;background:#0b1d2bee;padding:24px;text-align:center;z-index:9}
+#shut p{font-size:18px;max-width:34ch}
+code{font-family:"Ubuntu Mono","Noto Sans Mono",ui-monospace,monospace}
+[hidden]{display:none!important}
+@media(max-width:960px){main{grid-template-columns:minmax(0,1fr);padding:20px 16px 32px}#scope{width:min(100%,560px)}}
+@media(prefers-reduced-motion:reduce){#sweep{animation:none;opacity:.4}.blip,.blip i{animation:none;transition:none}}
+"##
+
+const SCRIPT: str = r##"
+const $=s=>document.querySelector(s),still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const put=(e,t)=>{if(e.textContent!==t)e.textContent=t};
+// The ticket in the address works once. The key it buys lasts while this tab does.
+let key=sessionStorage.getItem('key')||'';
+const call=(path,method='POST',k=key)=>fetch(path,{method,headers:{'X-Tower-Key':k}});
+async function enter(){
+  const ticket=location.hash.slice(1);if(!ticket)return;
+  history.replaceState(null,'','/');
+  const r=await call('/enter','POST',ticket);if(r.ok){key=await r.text();sessionStorage.setItem('key',key)}
+}
+const size=k=>k>=1048576?(k/1048576).toFixed(1)+' GB':Math.round(k/1024)+' MB';
+const span=s=>s<60?'just now':s<3600?Math.floor(s/60)+'m':s<86400?Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m':Math.floor(s/86400)+'d '+Math.floor(s%86400/3600)+'h';
+const DATA=[1433,3306,5432,5433,6379,9200,11211,27017,53,22,25];
+const GROUPS=[['project','Your projects'],['container','Containers'],['app','Apps'],['system','System']];
+
+// Rings are logarithmic, so minutes and days both fit.
+const far=s=>Math.min(.97,Math.max(.2,Math.log(1+s/60)/Math.log(1+7*1440)));
+const NS='http://www.w3.org/2000/svg',svg=$('#scope svg');
+const draw=(n,a,t)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t)e.textContent=t;svg.append(e)};
+for(const[s,t]of[[600,'10 min'],[3600,'1 hour'],[28800,'8 hours'],[86400,'1 day'],[604800,'1 week']]){
+  const r=Math.min(far(s),.985)*50;draw('circle',{cx:50,cy:50,r,fill:'none',stroke:'var(--line)','stroke-width':.15});
+  draw('text',{x:50,y:50-r+2.2,fill:'#8fb4c6','font-size':1.75,'text-anchor':'middle'},t);
+}
+for(let a=0;a<360;a+=10){const q=a*Math.PI/180,k=a%30?48.6:47.6;draw('line',{x1:50+Math.sin(q)*k,y1:50-Math.cos(q)*k,x2:50+Math.sin(q)*49.6,y2:50-Math.cos(q)*49.6,stroke:'var(--line)','stroke-width':.25})}
+
+const flights=new Map();let slot=0,chosen='',view=null,landed=[],misses=0;
+function flight(b){
+  let f=flights.get(b.id);
+  if(!f){
+    f={slot:slot++,blip:el('button',null,'blip'),strip:el('div',null,'strip'),mode:'',since:0};
+    // Each new arrival turns by the golden angle, which keeps neighbours apart.
+    f.turn=(f.slot*137.508+40)%360;
+    f.tag=el('b');f.tagName=el('strong');f.tagPort=el('span');f.tag.append(f.tagName,f.tagPort);f.blip.append(el('u'),el('i'),f.tag);
+    f.face=el('button',null,'face');f.port=el('span',null,'port');const mid=el('span');f.name=el('span',null,'name');f.what=el('span',null,'what');mid.append(f.name,f.what);
+    const end=el('span');f.up=el('div');f.mem=el('div');f.cpu=el('div',null,'cpu');end.append(f.up,f.mem,f.cpu);f.face.append(f.port,mid,end);f.strip.append(f.face);
+    f.face.onclick=f.blip.onclick=()=>choose(b.id,true);
+    f.blip.style.setProperty('--at',(f.turn/360*8-8)+'s');
+    $('#blips').append(f.blip);flights.set(b.id,f);
+  }
+  f.b=b;return f;
+}
+function choose(id,toggle){
+  const old=flights.get(chosen);if(old){old.mode='';old.back?.remove();old.back=null}
+  chosen=toggle&&chosen===id?'':id;render();
+  flights.get(chosen)?.strip.scrollIntoView({block:'nearest',behavior:still?'auto':'smooth'});
+}
+const ports=b=>b.ports.map(p=>':'+p).join(' ');
+const matches=(b,q)=>!q||(ports(b)+' '+b.name+' '+b.label+' '+b.folder+' '+b.command).toLowerCase().includes(q.replace(/^localhost/,''));
+function render(){
+  if(!view)return;const q=$('#find').value.trim().toLowerCase(),now=view.now,seen=new Set(),rack=$('#rack');
+  const list=[...view.blips].sort((a,b)=>b.started-a.started);
+  for(const b of list){
+    seen.add(b.id);const f=flight(b),on=b.id===chosen,hot=b.cpu>=80,shown=matches(b,q),color=`var(--${b.kind})`;
+    const age=b.started?now-b.started:0,r=b.started?far(age):.97,t=f.turn*Math.PI/180;
+    f.x=50+Math.sin(t)*r*50;f.y=50-Math.cos(t)*r*50;f.shown=shown;
+    const s=f.blip.style;s.left=f.x+'%';s.top=f.y+'%';s.setProperty('--c',color);
+    s.setProperty('--d',(b.kind==='system'?9:Math.min(34,11+Math.sqrt(b.kib/1024)*.62))+'px');
+    f.blip.className=`blip ${b.kind}${f.x<50?' west':''}${on?' on':''}${hot?' hot':''}`;f.blip.hidden=!shown;
+    f.blip.setAttribute('aria-label',`${b.name}, ${ports(b)}`);
+    put(f.tagName,b.name);put(f.tagPort,ports(b).slice(0,22)+(b.kind==='project'?' '+b.label:''));
+    f.strip.className=`strip${on?' on':''}${hot?' hot':''}`;f.strip.style.setProperty('--c',color);f.strip.hidden=!shown;
+    f.face.setAttribute('aria-expanded',on);
+    const more=b.ports.length-1,main=':'+b.ports[0]+(more?`|+${more} more`:'');
+    if(f.portText!==main){f.portText=main;f.port.replaceChildren(':'+b.ports[0]);if(more)f.port.append(el('small',`+${more} more`))}
+    put(f.name,b.name);put(f.what,b.name===b.label?b.folder:b.label);
+    put(f.up,b.started?span(age):'');put(f.mem,b.kib?size(b.kib):'');put(f.cpu,b.pid?b.cpu+'% CPU':'');
+    if(on)back(f);
+  }
+  for(const[id,f]of flights)if(!seen.has(id)){
+    f.blip.classList.add('gone');f.strip.remove();setTimeout(()=>f.blip.remove(),still?0:1300);flights.delete(id);
+    landed.push({ports:f.b.ports,name:f.b.name,at:Date.now(),asked:f.since>0});if(chosen===id)chosen='';
+  }
+  // Strips are only moved when the order changes, so focus and scrolling survive updates.
+  let any=false;
+  for(const[kind]of GROUPS){
+    const g=rack.querySelector(`[data-kind=${kind}]`),mine=list.filter(b=>b.kind===kind).sort((a,b)=>kind==='system'?a.ports[0]-b.ports[0]:0).map(b=>flights.get(b.id).strip),has=[...g.querySelectorAll('.strip')];
+    if(mine.length!==has.length||mine.some((s,i)=>s!==has[i]))g.append(...mine);
+    g.hidden=!mine.some(s=>!s.hidden);any=any||!g.hidden;
+  }
+  $('.empty').hidden=any;put($('.empty'),q?`Nothing is using “${$('#find').value.trim()}”.`:'Nothing has a port open right now.');
+  tags();alerts();
+}
+// Puts each name tag beside its dot, or as near as it can without covering another tag or dot.
+function tags(){
+  const h=$('#scope').clientHeight/100,all=[...flights.values()].filter(f=>f.shown&&f.b.kind!=='system').sort((a,b)=>a.y-b.y);
+  const dots=all.map(f=>({f,x:f.x*h-13,y:f.y*h-13,w:26,h:26})),done=[],hit=(a,b)=>a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
+  for(const f of all){
+    const west=f.x<50,d=parseFloat(f.blip.style.getPropertyValue('--d'))/2+11,w=f.tag.offsetWidth,x=west?f.x*h-d-w:f.x*h+d;let y=0;
+    for(let i=0;i<24;i++){
+      y=(i%2?-1:1)*Math.ceil(i/2)*20;const box={x,y:f.y*h+y-20,w,h:41};
+      if(!done.some(o=>hit(o,box))&&!dots.some(o=>o.f!==f&&hit(o,box))){done.push(box);break}
+    }
+    const s=f.tag.parentNode.style;s.setProperty('--ty',y+'px');s.setProperty('--reach',Math.hypot(d,y)+'px');s.setProperty('--lean',Math.atan2(y,west?-d:d)+'rad');
+  }
+}
+function back(f){
+  const b=f.b,state=[f.mode,f.error,b.command,b.folder,b.wide].join('|');
+  if(!f.back){f.back=el('div',null,'back');f.strip.append(f.back);f.state=null}
+  if(f.state===state)return;f.state=state;f.back.replaceChildren();
+  const dl=el('dl'),row=(k,v)=>{if(v)dl.append(el('dt',k),el('dd',v))};
+  if(b.ports.length>1)row('Ports',b.ports.join(', '));row('Folder',b.folder);row('Command',b.command);if(b.pid)row('Process',String(b.pid));
+  row('Reach',b.wide?'Other devices on your network can reach it, unless a firewall stops them':'Only this laptop');
+  if(b.kind==='system')row('Control',"Run by the system, so tower can't stop it");
+  const acts=el('div',null,'acts');f.back.append(dl,acts);
+  const button=(text,cls,go)=>{const e=el('button',text,cls);e.onclick=go;acts.append(e);return e};
+  const set=m=>{f.mode=m;back(f)};
+  if(f.error)acts.append(el('p',f.error));
+  if(f.mode==='ask'){
+    acts.append(el('p',`Stop ${b.label||b.name} on ${ports(b)}? Anything it hasn't saved is lost.`));
+    button('Clear to land','stop sure',()=>stop(f,'/stop/')).focus();button('Keep flying','',()=>set(''));
+  }else if(f.mode==='landing')acts.append(el('p','Landing…'));
+  else if(f.mode==='stuck'){
+    acts.append(el('p','It was asked to stop but is still running. Forcing it gives it no chance to save.'));
+    button('Force it down','stop sure',()=>stop(f,'/force/'));button('Leave it','',()=>set(''));
+  }else{
+    if(b.kind!=='system'&&!b.ports.every(p=>DATA.includes(p))){const p=b.ports.find(p=>!DATA.includes(p)),a=el('a',`Open :${p}`,'main');a.href=`http://localhost:${p}`;a.target='_blank';a.rel='noopener noreferrer';acts.append(a)}
+    if(b.mine)button('Stop it','stop',()=>set('ask'));
+  }
+}
+async function stop(f,how){
+  f.mode='landing';f.error='';f.since=Date.now();back(f);
+  try{const r=await call(how+f.b.id);f.error=r.ok?await r.text():'That failed.'}catch{f.error="tower didn't answer."}
+  if(f.error){f.mode='';back(f);return}
+  await poll();setTimeout(()=>{if(flights.get(f.b.id)===f&&f.mode==='landing'){f.mode='stuck';if(chosen===f.b.id)back(f)}},5000);
+}
+function alerts(){
+  const box=$('#alerts'),notes=[],twins=new Map();
+  for(const b of view.blips)if(b.kind==='project'){const k=b.folder+'|'+b.label;twins.set(k,[...(twins.get(k)||[]),b])}
+  for(const t of twins.values())if(t.length>1)notes.push([`Collision risk: ${t[0].name} is running ${t.length===2?'twice':t.length+' times'}, on ${t.map(ports).join(' and ')}.`,t[t.length-1].id,'Show it']);
+  landed=landed.filter(l=>Date.now()-l.at<20000);
+  for(const l of landed)if(l.asked){const b=view.blips.find(b=>b.ports.some(p=>l.ports.includes(p)));if(b)notes.push([`${l.name} landed, but something started ${ports(b)} again.`,b.id,'Show it'])}
+  const text=JSON.stringify(notes);if(box.dataset.now===text)return;box.dataset.now=text;
+  box.replaceChildren(...notes.map(([t,id,go])=>{const d=el('p',t+' ','note'),a=el('button',go);a.onclick=()=>{$('#find').value='';choose(id)};d.append(a);return d}));
+}
+
+// Weather. One quiet reading shouldn't clear a storm, so the numbers are smoothed.
+let cpu=null,mem=0,mood='clear';
+function weather(){
+  cpu=cpu===null?view.cpu:cpu*.6+view.cpu*.4;mem=view.memory;
+  const busy=[...view.heavy].sort((a,b)=>b.cpu-a.cpu)[0],big=[...view.heavy].sort((a,b)=>b.kib-a.kib)[0];
+  mood=cpu>=80||mem>=93?'storm':cpu>=60||mem>=82?'rain':cpu>=35||mem>=62?'cloud':'clear';
+  const byCpu=cpu>=60||mem<82,why=byCpu?busy:big;
+  put($('h1'),mood==='storm'?`Storm overhead: ${why?why.name:'something'} is ${byCpu?'working this laptop hard':'filling the memory'}`:mood==='rain'?`Rain: ${byCpu?'the processor is busy':'memory is filling up'}`:mood==='cloud'?'A few clouds':'Clear skies');
+  const bits=[`Processor ${Math.round(cpu)}%`,`memory ${mem}% of ${size(view.total_kib)}`];
+  if(busy&&busy.cpu>=5)bits.push(`busiest is ${busy.name} at ${busy.cpu}% of a core`);if(big)bits.push(`biggest is ${big.name} at about ${size(big.kib)}`);
+  put($('header p'),bits.join(', ')+'.');
+}
+const sky=$('#sky'),g=sky.getContext('2d'),puff=el('canvas');puff.width=puff.height=128;
+{const p=puff.getContext('2d'),r=p.createRadialGradient(64,64,0,64,64,64);r.addColorStop(0,'#fff');r.addColorStop(.45,'#fffb');r.addColorStop(1,'#fff0');p.fillStyle=r;p.fillRect(0,0,128,128)}
+const dark=el('canvas');dark.width=dark.height=128;{const p=dark.getContext('2d');p.drawImage(puff,0,0);p.globalCompositeOperation='source-in';p.fillStyle='#3a4656';p.fillRect(0,0,128,128)}
+const rnd=(a,b)=>a+Math.random()*(b-a),clouds=Array.from({length:22},(_,i)=>({x:Math.random(),y:rnd(-.02,.62),s:rnd(.1,.24),v:rnd(.0011,.0032),at:i/22,p:Array.from({length:9},()=>[rnd(-1,1),rnd(-.22,.22),rnd(.5,1)])})),stars=Array.from({length:110},()=>[Math.random(),Math.random()*.8,rnd(.4,1.3)]),drops=Array.from({length:130},()=>[Math.random(),Math.random(),rnd(.7,1.3)]);
+const SKY={night:['#071224','#1c3354'],edge:['#2b3a66','#c9785a'],day:['#255e8e','#7db2d3'],storm:['#1b2430','#4a5666']};
+const mix=(a,b,t)=>'#'+[1,3,5].map(i=>Math.round(parseInt(a.substr(i,2),16)*(1-t)+parseInt(b.substr(i,2),16)*t).toString(16).padStart(2,'0')).join('');
+let cover=.05,gloom=0,wet=0,bolt=null,next=4,lastSky=0;
+function paint(t){
+  // The sky draws slowly and stops when hidden: it shouldn't be the reason for the storm.
+  if(!still)requestAnimationFrame(paint);if(t-lastSky<80&&!still)return;const dt=Math.min((t-lastSky)/1000,.3);lastSky=t;
+  const W=sky.width=Math.ceil(innerWidth/2),H=sky.height=Math.ceil(innerHeight/2),k=still?1:Math.min(1,dt*.5);
+  const goal={clear:[.12,0,0],cloud:[.5,.1,0],rain:[.8,.55,.6],storm:[1,.9,1]}[mood];cover+=(goal[0]-cover)*k;gloom+=(goal[1]-gloom)*k;wet+=(goal[2]-wet)*k;
+  const h=new Date().getHours()+new Date().getMinutes()/60,part=h<5.5||h>=19.5?'night':h<7.5||h>=17.5?'edge':'day',c=SKY[part].map((x,i)=>mix(x,SKY.storm[i],gloom));
+  const f=g.createLinearGradient(0,0,0,H);f.addColorStop(0,c[0]);f.addColorStop(1,c[1]);g.fillStyle=f;g.fillRect(0,0,W,H);
+  if(part==='night'){g.fillStyle='#fff';for(const[x,y,r]of stars){g.globalAlpha=.75*(1-gloom)*r/1.3;g.fillRect(x*W,y*H,r,r)}g.globalAlpha=1}
+  if(!still&&wet>.8&&mood==='storm'&&!bolt&&(next-=dt)<0){next=rnd(7,14);let x=rnd(.1,.9)*W,y=0;const p=[[x,y]];while(y<H*.6){x+=rnd(-22,22);y+=rnd(14,34);p.push([x,y])}bolt={p,life:1}}
+  if(bolt){g.fillStyle='#cfdcf5';g.globalAlpha=bolt.life*.16;g.fillRect(0,0,W,H);g.globalAlpha=1}
+  for(const q of clouds){
+    q.x+=still?0:q.v*dt*(1+gloom*2);if(q.x>1.3)q.x=-.3;const a=Math.max(0,Math.min(1,(cover-q.at)*5+.2));if(!a)continue;const s=q.s*W;
+    for(const[x,y,r]of q.p){const d=s*r;g.globalAlpha=a*(part==='night'?.16:.42)*(1-gloom*.75);g.drawImage(puff,q.x*W+x*s*.6-d/2,q.y*H+y*s-d/2,d,d*.62);if(gloom>.05){g.globalAlpha=a*gloom*.6;g.drawImage(dark,q.x*W+x*s*.6-d/2,q.y*H+y*s-d/2,d*1.2,d*.8)}}
+  }
+  g.globalAlpha=1;
+  if(bolt){g.globalAlpha=bolt.life;g.strokeStyle='#e8f0ff';g.lineWidth=1.6;g.beginPath();bolt.p.forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y));g.stroke();g.globalAlpha=1;if((bolt.life-=dt*1.6)<=0)bolt=null}
+  if(wet>.02&&!still){g.strokeStyle='#c4d8ea';g.lineWidth=.7;g.globalAlpha=.4*wet;g.beginPath();for(const d of drops){d[1]+=dt*1.5*d[2];if(d[1]>1){d[1]=0;d[0]=Math.random()}g.moveTo(d[0]*W,d[1]*H);g.lineTo(d[0]*W-2,d[1]*H+11*d[2])}g.stroke();g.globalAlpha=1}
+}
+
+let timer;
+async function poll(){
+  clearTimeout(timer);
+  try{
+    const r=await call('/view','GET');if(r.status===403)return shut('This page has expired.');
+    view=await r.json();misses=0;weather();render();if(still)paint(performance.now());
+  }catch{if(++misses>2)return shut('The tower has closed.')}
+  timer=setTimeout(poll,2000);
+}
+function shut(why){$('#shut').hidden=false;$('#shut p').replaceChildren(why+' Run ',el('code','tower'),' in a terminal to open it again.')}
+$('#find').oninput=render;addEventListener('resize',()=>{render();if(still)paint(performance.now())});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&chosen)choose('')});
+addEventListener('pagehide',()=>{if(key)fetch('/bye',{method:'POST',headers:{'X-Tower-Key':key},keepalive:true})});
+enter().catch(()=>{}).finally(()=>{paint(performance.now());poll()});
+"##
+
+const ICON: str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%230b1d2b'/%3E%3Ccircle cx='32' cy='32' r='21' fill='none' stroke='%23437b94' stroke-width='4'/%3E%3Cpath d='M32 32 32 4A28 28 0 0 1 56 18Z' fill='%239fe8ff'/%3E%3Ccircle cx='20' cy='42' r='7' fill='%23ffb224'/%3E%3C/svg%3E"
+
+/// The whole page. It holds nothing private: the script fetches that with its key.
+pub fn page() -> str {
+    let out = "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>tower</title><link rel=icon href=\"$ICON\"><style>@font-face{font-family:B612;font-weight:400;src:url(data:font/woff2;base64,$PLAIN) format('woff2')}@font-face{font-family:B612;font-weight:700;src:url(data:font/woff2;base64,$BOLD) format('woff2')}"
+    out.push(STYLE)
+    out.push("</style><canvas id=sky aria-hidden=true></canvas><main><header><h1>Looking around</h1><p>Finding what's running on this laptop.</p></header>")
+    out.push("<div id=scope><svg viewBox=\"0 0 100 100\" aria-hidden=true></svg><div id=sweep></div><div id=blips></div></div>")
+    out.push("<aside><input id=find type=search placeholder=\"Find a port or project, like 3000\" aria-label=\"Find a port or project\"><div id=alerts role=status></div><div id=rack>")
+    out.push("<section data-kind=project hidden><h2>Your projects</h2></section><section data-kind=container hidden><h2>Containers</h2></section><section data-kind=app hidden><h2>Apps</h2></section><section data-kind=system hidden><h2>System</h2></section></div><p class=empty hidden></p></aside></main>")
+    out.push("<div id=shut hidden role=alert><p></p></div><script>")
+    out.push(SCRIPT)
+    out.push("</script></html>\n")
+    out
+}

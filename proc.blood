@@ -1,0 +1,197 @@
+/// Parses what Linux says about sockets and processes. Everything here is pure.
+namespace tower
+
+/// One TCP socket waiting for connections.
+@derive(Copy)
+pub struct Listener {
+    pub port: u64
+    pub uid: u64
+    pub inode: u64
+    /// Whether other computers on the network can reach it.
+    pub wide: bool
+}
+
+/// One process from `/proc/<pid>/stat`. Times are in hundredths of a second.
+pub struct Proc {
+    pub pid: u64
+    pub parent: u64
+    pub name: str
+    pub cpu: u64
+    pub start: u64
+    pub kib: u64
+}
+
+/// The space-separated words of `line`.
+pub fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in line.split(" ") {
+        if !w.is_empty() { out.push(w.clone()) }
+    }
+    out
+}
+
+pub fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+/// `1F90` as a number.
+priv fn hex(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let digit: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() }
+            else if b >= 'A' && b <= 'F' { (b - 'A').to_u64() + 10 }
+            else { return 0 }
+        n = n * 16 + digit
+    }
+    n
+}
+
+/// Reads `/proc/net/tcp` or `/proc/net/tcp6`, keeping the sockets that listen.
+pub fn read_listeners(text: str) -> Vec<Listener> {
+    let out: Vec<Listener> = []
+    for line in text.lines() {
+        let w = words(line)
+        // State 0A is LISTEN.
+        if w.len() < 10 || w[3] != "0A" { continue }
+        let colon = w[1].find(":") ?? 0
+        let address = w[1][..colon].clone()
+        // 127.x.x.x is written backwards. IPv6 may also wrap it.
+        let local = (address.len() == 8 && address.ends_with("7F")) || address == "00000000000000000000000001000000" || (address.starts_with("0000000000000000FFFF0000") && address.ends_with("7F"))
+        out.push(Listener { port: hex(w[1][colon + 1..]), uid: number(w[7]), inode: number(w[9]), wide: !local })
+    }
+    out
+}
+
+/// Reads `/proc/<pid>/stat`. The name sits between the first `(` and the last `)`, since a
+/// process may put brackets in its own name.
+pub fn read_stat(text: str) -> Option<Proc> {
+    let open = text.find("(") ?? return .None
+    let close = text.rfind(")") ?? return .None
+    if close < open { return .None }
+    let w = words(text[close + 1..].trim().clone())
+    if w.len() < 22 { return .None }
+    .Some(Proc {
+        pid: number(text[..open].trim())
+        parent: number(w[1])
+        name: text[open + 1..close].clone()
+        cpu: number(w[11]) + number(w[12])
+        start: number(w[19])
+        kib: number(w[21]) * 4
+    })
+}
+
+/// The number on the `key` line of `/proc/meminfo` or `/proc/<pid>/status`.
+pub fn field(text: str, key: str) -> u64 {
+    for line in text.lines() {
+        if line.starts_with(key) {
+            let w = words(line.replace("\t", " "))
+            return if w.len() > 1 { number(w[1]) } else { 0 }
+        }
+    }
+    0
+}
+
+/// Busy and total time from the first line of `/proc/stat`.
+pub fn read_load(text: str) -> (u64, u64) {
+    for line in text.lines() {
+        if !line.starts_with("cpu ") { continue }
+        let w = words(line)
+        let total: u64 = 0
+        let idle: u64 = 0
+        // user nice system idle iowait irq softirq steal
+        for i in 1..9 {
+            if i >= w.len() { break }
+            total += number(w[i])
+            if i == 4 || i == 5 { idle += number(w[i]) }
+        }
+        return (total - idle, total)
+    }
+    (0, 0)
+}
+
+/// The NUL-separated words of `/proc/<pid>/cmdline`.
+pub fn read_command(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split("\0") {
+        if !part.is_empty() { out.push(part.clone()) }
+    }
+    out
+}
+
+priv fn base(path: str) -> str { (std.path.file_name(path) ?? path).clone() }
+
+/// Whether `name` only runs other programs, so its first argument says more.
+priv fn runner(name: str) -> bool {
+    for r in ["node", "nodejs", "bun", "deno", "ruby", "php", "perl", "java", "sh", "bash", "uv", "tsx", "ts-node"] {
+        if name == r { return true }
+    }
+    name.starts_with("python")
+}
+
+/// A short name for a command, such as `next dev` or `http.server`.
+pub fn label(command: Vec<str>, fallback: str) -> str {
+    if command.len() == 0 { return fallback.clone() }
+    let first = base(command[0])
+    // Some programs replace their command with a title, such as `next-server (v15.1.0)`.
+    let title = words(first)
+    if title.len() == 0 { return fallback.clone() }
+    if !runner(title[0]) { return title[0].clone().replace(":", "") }
+    let i: u64 = 1
+    while i < command.len() {
+        let arg = command[i].clone()
+        if (arg == "-m" || arg == "-jar") && i + 1 < command.len() { return base(command[i + 1]) }
+        if arg.starts_with("-") || arg == "run" {
+            // These take a value of their own.
+            i += if arg == "--require" || arg == "-r" || arg == "--import" || arg == "--loader" { 2 } else { 1 }
+            continue
+        }
+        let name = base(arg)
+        // `next dev` and `manage.py runserver` say more than their first word.
+        if i + 1 < command.len() {
+            let next = command[i + 1].clone()
+            if next.len() < 16 && next.byte(0) >= 'a' && next.byte(0) <= 'z' && !next.contains("/") { return "$name $next" }
+        }
+        return name
+    }
+    title[0].clone()
+}
+
+/// What usually uses `port`, for programs whose details only the system may see.
+pub fn usual(port: u64) -> str {
+    match port {
+        22 => "SSH",
+        25 => "Mail",
+        53 => "DNS",
+        80 | 443 => "Web server",
+        631 => "Printing",
+        3306 => "MySQL",
+        5432 | 5433 => "PostgreSQL",
+        6379 => "Redis",
+        9200 => "Elasticsearch",
+        11211 => "Memcached",
+        27017 => "MongoDB",
+        _ => "",
+    }
+}
+
+/// The host ports in Docker's `0.0.0.0:5432->5432/tcp, [::]:5432->5432/tcp`, and whether any is
+/// open to the network.
+pub fn docker_ports(text: str) -> (Vec<u64>, bool) {
+    let out: Vec<u64> = []
+    let wide = false
+    for part in text.split(",") {
+        let arrow = part.find("->") ?? continue
+        if !part.ends_with("/tcp") { continue }
+        let host = part[..arrow].trim().clone()
+        let colon = host.rfind(":") ?? continue
+        if !host.starts_with("127.") && !host.starts_with("[::1]") { wide = true }
+        // A range is written 8000-8002.
+        let range = host[colon + 1..].clone()
+        let dash = range.find("-") ?? range.len()
+        let low = number(range[..dash])
+        let high = if dash < range.len() { number(range[dash + 1..]) } else { low }
+        for p in low..high + 1 {
+            if p > 0 && !out.contains(p) { out.push(p) }
+        }
+    }
+    (out, wide)
+}

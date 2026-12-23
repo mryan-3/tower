@@ -1,0 +1,131 @@
+/// The page's web server. It answers this computer only, and only to the page holding the key.
+namespace tower
+
+/// How long a connection may take to send its request.
+const REQUEST_NS: u64 = 500_000_000
+/// Quits after this long without hearing from the page. Browsers slow hidden tabs to one request a
+/// minute, so it must be longer than that.
+const IDLE_SECS: i64 = 180
+/// The same, once the page has said it is closing. Reloading it also says so.
+const BYE_SECS: i64 = 8
+
+pub struct Request {
+    pub method: str
+    pub path: str
+    pub host: str
+    pub key: str
+}
+
+/// Reads a request's first line and the two headers that matter.
+pub fn read_request(text: str) -> Option<Request> {
+    let lines = [l.clone() for l in text.split("\r\n")]
+    let first = words(lines[0])
+    if first.len() != 3 { return .None }
+    let r = Request { method: first[0].clone(), path: first[1].clone(), host: "", key: "" }
+    for i in 1..lines.len() {
+        let colon = lines[i].find(":") ?? continue
+        let name = std.text.ascii_lower_str(lines[i][..colon].clone())
+        let value = lines[i][colon + 1..].trim().clone()
+        if name == "host" { r.host = value } else if name == "x-tower-key" { r.key = value }
+    }
+    .Some(r)
+}
+
+/// Whether two secrets match, taking the same time wherever they differ.
+pub fn same(a: str, b: str) -> bool {
+    if a.len() != b.len() || a.len() == 0 { return false }
+    let diff: u8 = 0
+    for i in 0..a.len() { diff = diff | (a.byte(i) ^ b.byte(i)) }
+    diff == 0
+}
+
+priv fn reply(status: str, kind: str, body: str) -> str {
+    "HTTP/1.1 $status\r\nContent-Type: $kind; charset=utf-8\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self'\r\nConnection: close\r\n\r\n$body"
+}
+
+/// A random secret of 32 letters and digits.
+pub fn secret() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let out = ""
+    for b in std.sys.Random.bytes(16)? { out.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
+    out
+}
+
+pub struct Tower {
+    pub port: u16
+    /// Opens the page once, then is spent. It appears in the browser's command line, which other
+    /// users of this computer can read.
+    pub ticket: str
+    pub key: str
+    pub memory: Memory
+    pub heard: i64
+    pub leaving: bool = false
+}
+
+/// Answers one request.
+pub fn answer(mut t: Tower, r: Request, now: i64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    // A web page elsewhere can point its own name at this address, but can't fake this header.
+    if r.host != "127.0.0.1:${t.port}" { return reply("403 Forbidden", "text/plain", "") }
+    if r.method == "GET" && r.path == "/" { return reply("200 OK", "text/html", page()) }
+    if r.method == "POST" && r.path == "/enter" {
+        if !same(r.key, t.ticket) { return reply("403 Forbidden", "text/plain", "") }
+        t.ticket = ""
+        t.heard = now
+        return reply("200 OK", "text/plain", t.key)
+    }
+    if !same(r.key, t.key) { return reply("403 Forbidden", "text/plain", "") }
+    t.heard = now
+    t.leaving = false
+    if r.method == "GET" && r.path == "/view" { return reply("200 OK", "application/json", std.json.encode(look(mut t.memory)?)) }
+    if r.method == "POST" && r.path == "/bye" {
+        t.leaving = true
+        return reply("200 OK", "text/plain", "")
+    }
+    for how in ["/stop/", "/force/"] {
+        if r.method == "POST" && r.path.starts_with(how) {
+            return reply("200 OK", "text/plain", stop(mut t.memory, r.path[how.len()..].clone(), how == "/force/"))
+        }
+    }
+    reply("404 Not Found", "text/plain", "")
+}
+
+/// Waits until `fd` has something to read, for at most `ns`.
+priv fn ready(fd: std.os.Fd, ns: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let raw = fd.borrow().raw_fd()
+    let poller = std.sys.Poll.open()?
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.register(mut poller, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let _ = std.sys.Poll.wait(mut poller, mut events, .Some(ns))?
+    std.sys.Poll.close(mut poller)?
+    events.len() > 0
+}
+
+/// Reads one request and answers it. A browser may open connections it never uses, so this gives up
+/// on a silent one.
+priv fn converse(mut t: Tower, client: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let rx = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + REQUEST_NS
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until || rx.len() > 32_768 || !ready(client, until - now)? { return }
+        if std.sys.Net.recv_upto(client, mut rx, 8192)? == 0 { return }
+        if std.text.from_utf8_lossy(rx.view_of()).contains("\r\n\r\n") { break }
+    }
+    let r = read_request(std.text.from_utf8_lossy(rx.view_of())) ?? return
+    std.sys.Net.send(client, answer(mut t, r, std.sys.Clock.wall().ns / 1_000_000_000)?)?
+}
+
+/// Serves the page until it is closed.
+pub fn serve(mut t: Tower, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    loop {
+        if ready(listener, 1_000_000_000)? {
+            let client = std.sys.Net.accept(listener)?
+            try { converse(mut t, client)? } catch {
+                // The browser hung up. That shouldn't end the program.
+                std.sys.IoError { .. } => {},
+            }
+            std.sys.Net.close_quiet(move client)
+        }
+        let quiet = std.sys.Clock.wall().ns / 1_000_000_000 - t.heard
+        if quiet > if t.leaving { BYE_SECS } else { IDLE_SECS } { return }
+    }
+}

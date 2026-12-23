@@ -1,0 +1,65 @@
+/// `tower`: opens the radar in the browser, and quits when that page is closed.
+namespace tower
+
+/// A radar of everything on this computer with a port open. Close the page to quit.
+@derive(cli.Command, Copy)
+pub struct Args {
+    @cli.Command(short: "l", help: "List what has a port open here, without opening the page")
+    list: bool,
+}
+
+priv fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    while std.text.str_width(out) < width { out.push(" ") }
+    out
+}
+
+/// The `--list` text.
+pub fn table(v: View) -> str {
+    let out = ""
+    for b in v.blips {
+        let ports = std.text.join([":$p" for p in b.ports], " ")
+        out.push("${pad(ports, 14)} ${pad(b.name, 24)} ${pad(b.label, 24)} ${b.folder}\n")
+    }
+    out
+}
+
+/// Starts the browser in a unit of its own, so it outlives tower.
+priv fn browse(url: str) -> bool needs { std.sys.Process } {
+    if run("systemd-run", ["--user", "--collect", "--quiet", "--property=KillMode=process", "--", "xdg-open", url.clone()]) is .Some(_) { return true }
+    run("xdg-open", [url.clone()]) is .Some(_)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        std.sys.Process.ignore_sigpipe()
+        try {
+            let a = cli.parse_versioned<Args>("tower", "0.1.0", std.os.args())?
+            let memory = remember(std.sys.Env.var("HOME") ?? "")
+            if a.list {
+                std.sys.Stdio.write_out(table(look(mut memory)?))?
+                return 0
+            }
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move listener)
+            let port = std.sys.Net.local_port(listener)?
+            let t = Tower { port, ticket: secret()?, key: secret()?, memory, heard: std.sys.Clock.wall().ns / 1_000_000_000 }
+            let url = "http://127.0.0.1:$port/#${t.ticket}"
+            if browse(url) { std.sys.Stdio.write_out("tower is open in your browser. Close that page, or press Ctrl+C here, to quit.\n")? }
+            else { std.sys.Stdio.write_out("Open this in your browser (it works once): $url\n")? }
+            serve(mut t, listener)?
+            0
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .BrokenPipe { return 0 }
+                std.sys.Stdio.eprintln("tower: $path: $kind")
+                2
+            },
+            std.os.Errno { .. } => {
+                std.sys.Stdio.eprintln("tower: Linux couldn't provide a random key")
+                2
+            },
+            u => cli.report(u),
+        }
+    }
+}

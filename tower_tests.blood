@@ -1,0 +1,48 @@
+namespace tower
+
+test "finds listening sockets and who can reach them" {
+    let head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+    let l = read_listeners("$head   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 311 1 0\n   1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  0        0 312 1 0\n   2: 0100007F:0BB8 0100007F:9999 01 00000000:00000000 00:00000000 00000000  1000        0 313 1 0\n")
+    assert l.len() == 2
+    assert l[0].port == 3000 && l[0].uid == 1000 && l[0].inode == 311 && !l[0].wide
+    assert l[1].port == 8080 && l[1].wide
+    let six = read_listeners("   0: 00000000000000000000000001000000:0050 00000000000000000000000000000000:0000 0A 0:0 0:0 0 0 0 9 1\n   1: 00000000000000000000000000000000:0051 00000000000000000000000000000000:0000 0A 0:0 0:0 0 0 0 9 1\n")
+    assert !six[0].wide && six[1].wide
+}
+
+test "a process can't lie about itself through its name" {
+    let p = read_stat("42 (a) R 1 (b) S 7 42 42 0 -1 4194560 1 0 0 0 30 12 0 0 20 0 1 0 5555 1000 256 18446744073709551615\n") ?? return
+    assert p.pid == 42 && p.parent == 7 && p.name == "a) R 1 (b"
+    assert p.cpu == 42 && p.start == 5555 && p.kib == 1024
+    assert read_stat("nonsense") is .None
+}
+
+test "names commands the way people say them" {
+    assert label(["node", "/x/node_modules/.bin/next", "dev"], "") == "next dev"
+    assert label(["/usr/bin/python3", "-m", "http.server", "8000"], "") == "http.server"
+    assert label(["python3", "manage.py", "runserver"], "") == "manage.py runserver"
+    assert label(["node", "--require", "x.js", "/a/server.js"], "") == "server.js"
+    assert label(["next-server (v15.1.0)"], "") == "next-server"
+    assert label(["postgres: writer"], "") == "postgres"
+    assert label([], "thing") == "thing"
+}
+
+test "reads Docker's ports" {
+    let (ports, wide) = docker_ports("0.0.0.0:5432->5432/tcp, [::]:5432->5432/tcp, 8125/udp, 127.0.0.1:8000-8002->80-82/tcp")
+    assert ports == [5432, 8000, 8001, 8002] && wide
+    let (_one, open) = docker_ports("127.0.0.1:6379->6379/tcp")
+    assert !open
+}
+
+test "reads the load" {
+    let (busy, total) = read_load("cpu  10 0 5 80 5 0 0 0 0 0\ncpu0 1 1 1 1\n")
+    assert busy == 15 && total == 100
+    assert field("MemTotal:  100 kB\nMemAvailable:   40 kB\n", "MemAvailable:") == 40
+}
+
+test "reads requests and compares keys" {
+    let r = read_request("POST /stop/1-2 HTTP/1.1\r\nHost: 127.0.0.1:9\r\nx-tower-KEY: abc\r\n\r\n") ?? return
+    assert r.method == "POST" && r.path == "/stop/1-2" && r.host == "127.0.0.1:9" && r.key == "abc"
+    assert read_request("junk\r\n\r\n") is .None
+    assert same("abc", "abc") && !same("abc", "abd") && !same("abc", "ab") && !same("", "")
+}

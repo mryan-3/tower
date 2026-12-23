@@ -1,0 +1,329 @@
+/// Looks around the computer: which programs have ports open, and how hard it is working.
+namespace tower
+
+/// Something with a port open.
+@derive(std.Json)
+pub struct Blip {
+    /// Tells this run of the program apart from any other.
+    pub id: str
+    /// `project`, `app`, `container` or `system`.
+    pub kind: str
+    pub ports: Vec<u64>
+    pub name: str
+    pub label: str
+    pub folder: str
+    pub command: str
+    pub pid: u64
+    pub started: i64
+    pub kib: u64
+    /// Percent of one processor core.
+    pub cpu: u64
+    pub wide: bool
+    /// Whether tower may stop it.
+    pub mine: bool
+}
+
+/// A program using a lot of the computer, all its processes added up.
+@derive(std.Json)
+pub struct Heavy {
+    pub name: str
+    pub cpu: u64
+    pub kib: u64
+}
+
+@derive(std.Json)
+pub struct View {
+    pub now: i64
+    pub blips: Vec<Blip>
+    /// Percent of the whole computer.
+    pub cpu: u64
+    pub memory: u64
+    pub total_kib: u64
+    pub heavy: Vec<Heavy>
+}
+
+/// What one look needs to remember from the last.
+pub struct Memory {
+    pub uid: u64
+    pub home: str
+    /// Which process holds each socket, by inode. 0 when nobody visible does.
+    owners: Map<u64, u64>
+    /// Processor time each process had used.
+    used: Map<u64, u64>
+    busy: u64 = 0
+    total: u64 = 0
+    looked_at: i64 = 0
+    containers: Vec<Blip> = []
+    docker_at: i64 = 0
+    users: Map<u64, str>
+}
+
+/// The text of a file, or nothing when it's gone or private: processes come and go while we look.
+priv fn peek(path: str) -> str needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.new()
+    if (try std.sys.Fs.read_into(path, mut b)).ok() is .None { return "" }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn link(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_link(path) ?? "" }
+
+/// The process ids now running.
+priv fn pids() -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<u64> = []
+    for e in std.sys.Fs.list("/proc")? {
+        let n = number(e.name)
+        if n > 0 { out.push(n) }
+    }
+    out
+}
+
+pub fn uid_of(pid: str) -> u64 needs { std.sys.Fs } { field(peek("/proc/$pid/status"), "Uid:") }
+
+pub fn remember(home: str) -> Memory needs { std.sys.Fs } {
+    let users: Map<u64, str> = Map.new()
+    for line in peek("/etc/passwd").lines() {
+        let part = [p.clone() for p in line.split(":")]
+        if part.len() > 2 { users.insert(number(part[2]), part[0].clone()) }
+    }
+    Memory { uid: uid_of("self"), home: home.clone(), owners: Map.new(), used: Map.new(), users }
+}
+
+/// The nearest folder above `cwd` that looks like a project, or nothing.
+priv fn project(cwd: str, home: str) -> str needs { std.sys.Fs } {
+    let at = cwd.clone()
+    while at.len() > 1 && at != home {
+        for mark in [".git", "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "requirements.txt", "composer.json", "Gemfile", "pom.xml", "build.gradle", "docker-compose.yml", "manage.py"] {
+            if std.sys.Fs.exists(std.path.join(at, mark)) ?? false { return at }
+        }
+        at = (std.path.parent(at) ?? "/").clone()
+    }
+    ""
+}
+
+priv fn run(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.timeout_ns = 4_000_000_000
+    try { .Some(std.sys.Process.run(c)?.stdout) } catch {
+        std.sys.IoError { .. } => .None,
+        std.sys.Nonzero { .. } => .None,
+    }
+}
+
+/// Asks Docker for its running containers. No Docker, or no permission to use it, means none.
+priv fn containers() -> Vec<Blip> needs { std.sys.Process } {
+    let out: Vec<Blip> = []
+    let table = run("docker", ["ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project.working_dir\"}}"]) ?? return out
+    let ask: Vec<str> = ["inspect", "--format", "{{.Id}}\t{{.State.Pid}}"]
+    for line in table.lines() {
+        let part = [p.clone() for p in line.split("\t")]
+        if part.len() < 5 { continue }
+        let (ports, wide) = docker_ports(part[3])
+        ask.push(part[0].clone())
+        out.push(Blip { id: part[0].clone(), kind: "container", ports, name: part[1].clone(), label: part[2].clone(), folder: part[4].clone(), command: "docker container ${part[1]}", pid: 0, started: 0, kib: 0, cpu: 0, wide, mine: true })
+    }
+    if out.len() == 0 { return out }
+    for line in (run("docker", ask) ?? "").lines() {
+        let tab = line.find("\t") ?? continue
+        for i in 0..out.len() {
+            if out[i].id == line[..tab] { out[i].pid = number(line[tab + 1..]) }
+        }
+    }
+    out
+}
+
+/// Works out who holds each socket in `wanted`. Only your own processes can be looked into.
+priv fn find_owners(mut m: Memory, wanted: Vec<u64>, procs: Map<u64, Proc>) needs { std.sys.Fs } {
+    for inode in wanted { m.owners.insert(inode, 0) }
+    for pid in procs.keys() {
+        let dir = "/proc/$pid/fd"
+        let files = (try std.sys.Fs.list(dir)).ok() ?? continue
+        for f in files {
+            let to = link("$dir/${f.name}")
+            if !to.starts_with("socket:[") { continue }
+            let inode = number(to[8..to.len() - 1])
+            if !wanted.contains(inode) { continue }
+            // Workers share their parent's socket: the oldest process is the one to show.
+            let held = m.owners.lookup(inode) ?? 0
+            let older = if held == 0 { true } else {
+                (procs.lookup(pid) ?? return).start < (procs.lookup(held) ?? return).start
+            }
+            if older { m.owners.insert(inode, pid) }
+        }
+    }
+}
+
+/// Adds up `pid` and everything it started, stopping at processes that have their own blip.
+priv fn tree(pid: u64, children: Map<u64, Vec<u64>>, own: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = [pid]
+    let i: u64 = 0
+    while i < out.len() {
+        for c in children.lookup(out[i]) ?? [] {
+            if !own.contains(c) && !out.contains(c) { out.push(c) }
+        }
+        i += 1
+    }
+    out
+}
+
+/// One look at the computer.
+pub fn look(mut m: Memory) -> View needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let now_ns = std.sys.Clock.wall().ns
+    let now = now_ns / 1_000_000_000
+    let up = words(peek("/proc/uptime"))
+    let up_secs = if up.len() > 0 { number(up[0][..up[0].find(".") ?? up[0].len()]) } else { 0 }
+    let booted = now - up_secs.to_i64()
+
+    let procs: Map<u64, Proc> = Map.new()
+    let children: Map<u64, Vec<u64>> = Map.new()
+    for pid in pids()? {
+        let p = read_stat(peek("/proc/$pid/stat")) ?? continue
+        let siblings = children.lookup(p.parent) ?? []
+        siblings.push(pid)
+        children.insert(p.parent, siblings)
+        procs.insert(pid, p)
+    }
+
+    // Processor use since the last look, in percent of one core.
+    let cpu: Map<u64, u64> = Map.new()
+    let gap = (now_ns - m.looked_at) / 10_000_000
+    let used: Map<u64, u64> = Map.new()
+    for pid in procs.keys() {
+        let p = procs.lookup(pid) ?? continue
+        used.insert(pid, p.cpu)
+        let before = m.used.lookup(pid) ?? p.cpu
+        if gap > 0 && p.cpu > before { cpu.insert(pid, (p.cpu - before) * 100 / gap.to_u64()) }
+    }
+    m.used = used
+    m.looked_at = now_ns
+
+    let (busy, total) = read_load(peek("/proc/stat"))
+    let load = if m.total > 0 && total > m.total && busy >= m.busy { (busy - m.busy) * 100 / (total - m.total) } else { 0 }
+    m.busy = busy
+    m.total = total
+    let info = peek("/proc/meminfo")
+    let all_kib = field(info, "MemTotal:")
+    let free_kib = field(info, "MemAvailable:")
+
+    if now - m.docker_at >= 6 || now < m.docker_at {
+        m.containers = containers()
+        m.docker_at = now
+    }
+
+    let listeners = read_listeners(peek("/proc/net/tcp"))
+    for l in read_listeners(peek("/proc/net/tcp6")) { listeners.push(l) }
+    let wanted: Vec<u64> = []
+    for l in listeners {
+        if l.uid != m.uid || wanted.contains(l.inode) { continue }
+        let known = m.owners.lookup(l.inode) ?? 0
+        if known == 0 || !procs.contains(known) { wanted.push(l.inode) }
+    }
+    if wanted.len() > 0 { find_owners(mut m, wanted, procs) }
+
+    let blips: Vec<Blip> = []
+    let taken: Vec<u64> = []
+    for c in m.containers {
+        for p in c.ports { taken.push(p) }
+        blips.push(c.clone())
+    }
+    for l in listeners {
+        if taken.contains(l.port) { continue }
+        let pid = m.owners.lookup(l.inode) ?? 0
+        let id = if pid > 0 { "$pid" } else { "port-${l.port}" }
+        let known = false
+        for i in 0..blips.len() {
+            if blips[i].id != id { continue }
+            known = true
+            if !blips[i].ports.contains(l.port) { blips[i].ports.push(l.port) }
+            if l.wide { blips[i].wide = true }
+        }
+        if known { continue }
+        let b = Blip { id, kind: "system", ports: [l.port], name: "", label: "", folder: "", command: "", pid, started: 0, kib: 0, cpu: 0, wide: l.wide, mine: false }
+        if pid == 0 {
+            let who = m.users.lookup(l.uid) ?? "user ${l.uid}"
+            b.name = usual(l.port)
+            if b.name.len() == 0 { b.name = "Port ${l.port}" }
+            b.label = "run by $who"
+        } else {
+            let p = procs.lookup(pid) ?? continue
+            let command = read_command(peek("/proc/$pid/cmdline"))
+            b.label = label(command, p.name)
+            b.command = std.text.join(command, " ")
+            b.mine = m.uid != 0 && pid != std.sys.Process.pid().to_u64()
+            let folder = project(link("/proc/$pid/cwd"), m.home)
+            b.folder = folder.clone()
+            b.kind = if folder.len() > 0 { "project" } else { "app" }
+            b.name = if folder.len() > 0 { (std.path.file_name(folder) ?? folder).clone() } else { b.label.clone() }
+        }
+        // tower itself isn't worth a blip.
+        if pid != std.sys.Process.pid().to_u64() { blips.push(b) }
+    }
+
+    let own = [b.pid for b in blips]
+    for i in 0..blips.len() {
+        if blips[i].pid == 0 { continue }
+        let p = procs.lookup(blips[i].pid) ?? continue
+        blips[i].started = booted + (p.start / 100).to_i64()
+        if blips[i].kind != "container" { blips[i].id = "${p.pid}-${p.start}" }
+        for each in tree(blips[i].pid, children, own) {
+            blips[i].kib += (procs.lookup(each) ?? continue).kib
+            blips[i].cpu += cpu.lookup(each) ?? 0
+        }
+        blips[i].ports.sort()
+        if blips[i].folder.starts_with("${m.home}/") { blips[i].folder = "~${blips[i].folder[m.home.len()..]}" }
+    }
+
+    // The busiest programs, with a browser's many processes counted as one. Anything run by node or
+    // python goes by what it is running.
+    let owner: Map<u64, str> = Map.new()
+    for b in blips {
+        if b.pid == 0 || b.kind == "system" { continue }
+        for each in tree(b.pid, children, own) { owner.insert(each, b.name.clone()) }
+    }
+    let sums: Map<str, (u64, u64)> = Map.new()
+    for pid in procs.keys() {
+        let p = procs.lookup(pid) ?? continue
+        let name = owner.lookup(pid) ?? (if runner(p.name) || p.name.contains("MainThread") { label(read_command(peek("/proc/$pid/cmdline")), p.name) } else { p.name.clone() })
+        let (c, k) = sums.lookup(name) ?? (0, 0)
+        sums.insert(name, (c + (cpu.lookup(pid) ?? 0), k + p.kib))
+    }
+    let heavy: Vec<Heavy> = []
+    for name in sums.keys() {
+        let (c, k) = sums.lookup(name) ?? continue
+        heavy.push(Heavy { name: name.clone(), cpu: c, kib: k })
+    }
+    let top: Vec<Heavy> = []
+    heavy.sort_by { a, b => b.cpu.cmp(a.cpu) }
+    for i in 0..heavy.len() { if i < 3 && heavy[i].cpu > 0 { top.push(heavy[i].clone()) } }
+    heavy.sort_by { a, b => b.kib.cmp(a.kib) }
+    for i in 0..heavy.len() {
+        let have = false
+        for t in top { if t.name == heavy[i].name { have = true } }
+        if i < 3 && !have && heavy[i].kib > 0 { top.push(heavy[i].clone()) }
+    }
+
+    View { now, blips, cpu: load, memory: if all_kib > 0 { (all_kib - free_kib) * 100 / all_kib } else { 0 }, total_kib: all_kib, heavy: top }
+}
+
+/// Stops the blip called `id`, gently unless `force`. Answers what went wrong, or nothing.
+pub fn stop(mut m: Memory, id: str, force: bool) -> str needs { std.sys.Fs, std.sys.Process } {
+    for c in m.containers {
+        if c.id != id { continue }
+        let args: Vec<str> = if force { ["kill", id.clone()] } else { ["stop", "--time", "3", id.clone()] }
+        m.docker_at = 0
+        return if run("docker", args) is .Some(_) { "" } else { "Docker couldn't stop it." }
+    }
+    let dash = id.find("-") ?? return "That isn't something tower can stop."
+    let pid = number(id[..dash])
+    // Look again: the page may be out of date, and the number may belong to something new by now.
+    let holds = false
+    for inode in m.owners.keys() { if m.owners.lookup(inode) == .Some(pid) { holds = true } }
+    if pid < 2 || !holds { return "That isn't something tower can stop." }
+    let p = read_stat(peek("/proc/$pid/stat")) ?? return ""
+    if "$pid-${p.start}" != id { return "" }
+    if m.uid == 0 || uid_of("$pid") != m.uid || pid == std.sys.Process.pid().to_u64() { return "Only programs you started can be stopped." }
+    try {
+        std.sys.Process.kill(pid, if force { 9 } else { 15 })?
+        ""
+    } catch { std.os.Errno { .. } => "Linux wouldn't let tower stop it." }
+}
