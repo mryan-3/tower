@@ -1,7 +1,7 @@
-/// `tower`: opens the radar in the browser, and quits when that page is closed.
+/// `tower`: opens the city in the browser, and quits when that page is closed.
 namespace tower
 
-/// A radar of everything on this computer with a port open. Close the page to quit.
+/// A city at night, where every building is a program with a port open. Close the page to quit.
 @derive(cli.Command, Copy)
 pub struct Args {
     @cli.Command(short: "l", help: "List what has a port open here, without opening the page")

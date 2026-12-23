@@ -1,4 +1,4 @@
-/// `tower`: a radar of everything on this computer with a port open, in a sky that shows its load.
+/// `tower`: a city at night, where every building is a program with a port open.
 Package {
     name: "tower"
     version: "0.1.0"

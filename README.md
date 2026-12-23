@@ -1,12 +1,13 @@
 # tower
 
-Air traffic control for your computer: a radar of everything with a port open, under a sky that shows how hard the computer is working. Written in [Blood](https://github.com/anomalyco/blood).
+A city at night where every building is a program running on your computer with a port open. Click one to open it or turn its lights off. Written in [Blood](https://github.com/anomalyco/blood).
 
-![A radar with seven programs on it beside a rack of flight strips, under a cloudy daytime sky](docs/tower.png)
+![Eight buildings with neon signs under a full moon, two of them stacks of shipping containers](docs/tower.png)
 
-- **Radar:** each dot is a program with a port open. The longer it has been running, the further out it is. Bigger dots use more memory, and red ones are using most of a processor core.
-- **Weather:** clear skies when the computer is idle, clouds and rain as it gets busy, and a storm that names what is causing it.
-- **Flight strips:** search by port or project, open a site, or stop it.
+- **Buildings:** taller ones use more memory, and more windows light up as they work harder. A red beacon means a program is using most of a processor core. One with a crane started in the last 10 minutes.
+- **Docks:** Docker containers are stacks of shipping containers.
+- **Weather:** a quiet night when the computer is idle, then clouds and rain, and a storm that names what is causing it.
+- **Search:** type 3000 to see what is using that port.
 - **Warnings:** when a project is running twice, or something you stopped starts again.
 
 ## Run it
