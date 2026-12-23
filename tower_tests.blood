@@ -46,3 +46,8 @@ test "reads requests and compares keys" {
     assert read_request("junk\r\n\r\n") is .None
     assert same("abc", "abc") && !same("abc", "abd") && !same("abc", "ab") && !same("", "")
 }
+
+test "counts connections by the port they reached" {
+    let text = "   0: 0100007F:0BB8 00000000:0000 0A 0:0 0:0 0 1000 0 1 1\n   1: 0100007F:0BB8 0100007F:D431 01 0:0 0:0 0 1000 0 2 1\n   2: 0100007F:D431 0100007F:0BB8 01 0:0 0:0 0 1000 0 3 1\n"
+    assert read_connected(text) == [3000, 54321]
+}

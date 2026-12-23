@@ -40,7 +40,10 @@ pub fn main() -> u8 {
                 std.sys.Stdio.write_out(table(look(mut memory)?))?
                 return 0
             }
-            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            // A usual address lets the browser remember the sound setting. Any other works too.
+            let listener = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(4870), std.sys.ListenOptions {})? } catch {
+                std.sys.IoError { .. } => std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?,
+            }
             defer std.sys.Net.close_quiet(move listener)
             let port = std.sys.Net.local_port(listener)?
             let t = Tower { port, ticket: secret()?, key: secret()?, memory, heard: std.sys.Clock.wall().ns / 1_000_000_000 }

@@ -2,13 +2,18 @@
 
 A city at night where every building is a program running on your computer with a port open. Click one to open it or turn its lights off. Written in [Blood](https://github.com/anomalyco/blood).
 
-![Eight buildings with neon signs under a full moon, two of them stacks of shipping containers](docs/tower.png)
+![A street of lit buildings with neon signs under a full moon, with people, cars and two stacks of shipping containers](docs/tower.png)
 
 - **Buildings:** taller ones use more memory, and more windows light up as they work harder. A red beacon means a program is using most of a processor core. One with a crane started in the last 10 minutes.
+- **People:** someone walks in when something connects to a program, and out when it disconnects. The rest are just out for a stroll.
+- **Hold to stop:** the lights go out floor by floor while you hold the button, and come back if you let go. If a program refuses to stop, you can send the UFO.
 - **Docks:** Docker containers are stacks of shipping containers.
-- **Weather:** a quiet night when the computer is idle, then clouds and rain, and a storm that names what is causing it.
-- **Search:** type 3000 to see what is using that port.
+- **Weather:** a quiet night when the computer is idle, then clouds and rain, and a storm that names what is causing it. The moon is in its real phase.
+- **The cat** sleeps on whatever has been running longest, once that's over an hour.
+- **Search:** type 3000 to see what is using that port. The arrow keys walk along the street.
 - **Warnings:** when a project is running twice, or something you stopped starts again.
+
+![A flying saucer lifting a building off the street in a beam of green light](docs/ufo.png)
 
 ## Run it
 

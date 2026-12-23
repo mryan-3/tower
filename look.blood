@@ -19,6 +19,8 @@ pub struct Blip {
     /// Percent of one processor core.
     pub cpu: u64
     pub wide: bool
+    /// How many connections it has open right now.
+    pub visitors: u64
     /// Whether tower may stop it.
     pub mine: bool
 }
@@ -120,7 +122,7 @@ priv fn containers() -> Vec<Blip> needs { std.sys.Process } {
         if part.len() < 5 { continue }
         let (ports, wide) = docker_ports(part[3])
         ask.push(part[0].clone())
-        out.push(Blip { id: part[0].clone(), kind: "container", ports, name: part[1].clone(), label: part[2].clone(), folder: part[4].clone(), command: "docker container ${part[1]}", pid: 0, started: 0, kib: 0, cpu: 0, wide, mine: true })
+        out.push(Blip { id: part[0].clone(), kind: "container", ports, name: part[1].clone(), label: part[2].clone(), folder: part[4].clone(), command: "docker container ${part[1]}", pid: 0, started: 0, kib: 0, cpu: 0, wide, visitors: 0, mine: true })
     }
     if out.len() == 0 { return out }
     for line in (run("docker", ask) ?? "").lines() {
@@ -210,8 +212,12 @@ pub fn look(mut m: Memory) -> View needs { std.sys.Fs, std.sys.Process, std.sys.
         m.docker_at = now
     }
 
-    let listeners = read_listeners(peek("/proc/net/tcp"))
-    for l in read_listeners(peek("/proc/net/tcp6")) { listeners.push(l) }
+    let tcp = peek("/proc/net/tcp")
+    let tcp6 = peek("/proc/net/tcp6")
+    let listeners = read_listeners(tcp)
+    for l in read_listeners(tcp6) { listeners.push(l) }
+    let connected = read_connected(tcp)
+    for p in read_connected(tcp6) { connected.push(p) }
     let wanted: Vec<u64> = []
     for l in listeners {
         if l.uid != m.uid || wanted.contains(l.inode) { continue }
@@ -238,7 +244,7 @@ pub fn look(mut m: Memory) -> View needs { std.sys.Fs, std.sys.Process, std.sys.
             if l.wide { blips[i].wide = true }
         }
         if known { continue }
-        let b = Blip { id, kind: "system", ports: [l.port], name: "", label: "", folder: "", command: "", pid, started: 0, kib: 0, cpu: 0, wide: l.wide, mine: false }
+        let b = Blip { id, kind: "system", ports: [l.port], name: "", label: "", folder: "", command: "", pid, started: 0, kib: 0, cpu: 0, wide: l.wide, visitors: 0, mine: false }
         if pid == 0 {
             let who = m.users.lookup(l.uid) ?? "user ${l.uid}"
             b.name = usual(l.port)
@@ -261,6 +267,7 @@ pub fn look(mut m: Memory) -> View needs { std.sys.Fs, std.sys.Process, std.sys.
 
     let own = [b.pid for b in blips]
     for i in 0..blips.len() {
+        for p in connected { if blips[i].ports.contains(p) { blips[i].visitors += 1 } }
         if blips[i].pid == 0 { continue }
         let p = procs.lookup(blips[i].pid) ?? continue
         blips[i].started = booted + (p.start / 100).to_i64()

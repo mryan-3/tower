@@ -61,6 +61,18 @@ pub fn read_listeners(text: str) -> Vec<Listener> {
     out
 }
 
+/// The local port of every open connection in `/proc/net/tcp` or `/proc/net/tcp6`.
+pub fn read_connected(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for line in text.lines() {
+        let w = words(line)
+        // State 01 is ESTABLISHED.
+        if w.len() < 10 || w[3] != "01" { continue }
+        out.push(hex(w[1][(w[1].find(":") ?? 0) + 1..]))
+    }
+    out
+}
+
 /// Reads `/proc/<pid>/stat`. The name sits between the first `(` and the last `)`, since a
 /// process may put brackets in its own name.
 pub fn read_stat(text: str) -> Option<Proc> {
